@@ -48,6 +48,7 @@ import {
 import { cn } from "@/lib/utils"
 import { toast } from "@/core/lib/toast"
 import { useLogout } from "@/core/protected"
+import { authOverride } from "@/core/auth/registry"
 import { useBranding } from "@/core/hooks/useBranding"
 import { ConfirmationDialog } from "@/core/custom/ConfirmationDialog"
 
@@ -251,6 +252,13 @@ export function SelectTenant() {
                             variant={"link"}
                             onClick={(e) => {
                               e.stopPropagation()
+
+                              if (authOverride.Members) {
+                                void navigate(`/${tenant._id}/members`)
+
+                                return
+                              }
+
                               const authUrl = getAuthUrl(`/?tab=members&tenant=${tenant._id}`)
 
                               window.location.href = authUrl.toString()

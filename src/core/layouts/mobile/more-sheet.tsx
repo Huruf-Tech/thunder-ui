@@ -27,7 +27,8 @@ import { Separator } from "@/components/ui/separator"
 import { useTheme } from "@/components/theme-provider"
 import { use } from "@/core/hooks/use"
 import { useLogout } from "@/core/protected"
-import { getAuthUrl, getInitials, transformImage } from "@/core/lib/utils"
+import { authOverride } from "@/core/auth/registry"
+import { getAuthUrl, getInitials, getLocalPath, transformImage } from "@/core/lib/utils"
 import { cn } from "@/lib/utils"
 import type { TNav } from "./bottom-tabs"
 import { useTranslation } from "react-i18next"
@@ -168,6 +169,12 @@ export function MoreSheet({
           <Button
             variant="ghost"
             onClick={() => {
+              if (authOverride.Account) {
+                handleNavigate(getLocalPath("account"))
+
+                return
+              }
+
               const authUrl = getAuthUrl()
               window.location.href = authUrl.toString()
             }}

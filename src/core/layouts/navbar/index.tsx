@@ -60,6 +60,7 @@ import {
 import { features } from "@/core/lib/features"
 import { useBranding } from "@/core/hooks/useBranding"
 import { useLogout } from "@/core/protected"
+import { authOverride } from "@/core/auth/registry"
 import { SubNav } from "../shared/sub-nav"
 import { ThunderSDK } from "thunder-sdk"
 import { Container } from "@/core/custom/Container"
@@ -313,6 +314,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   <DropdownMenuGroup>
                     <DropdownMenuItem
                       onClick={() => {
+                        if (authOverride.Account) {
+                          void navigate(getLocalPath("account"))
+
+                          return
+                        }
+
                         const authUrl = getAuthUrl()
                         window.location.href = authUrl.toString()
                       }}

@@ -4,7 +4,7 @@ import React from "react"
 import { ThunderSDK } from "thunder-sdk"
 import { LoadingScreen } from "./custom/LoadingScreen"
 import { IconBug, IconLoader, IconLogin } from "@tabler/icons-react"
-import { useNavigate, useParams } from "react-router"
+import { useNavigate, useParams, useSearchParams } from "react-router"
 import { refreshThunder } from "./lib/thunder"
 import { getAuthUrl } from "./lib/utils"
 import { isAxiosError } from "axios"
@@ -12,6 +12,10 @@ import { useAuth, useOptionalAuth } from "./context/AuthProvider"
 import { useLoading } from "./context/LoaderProvider"
 import { Spinner } from "@/components/ui/spinner"
 import { useTranslation } from "react-i18next"
+import { useTheme } from "@/components/theme-provider"
+import { Toaster } from "./lib/toast"
+import { authRequest } from "./auth"
+import { DEFAULT_AUTH_SCREEN, getAuthScreen } from "./auth/registry"
 
 function ProtectedWithOAuth({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation()
@@ -135,6 +139,22 @@ function ProtectedWithOAuth({ children }: { children: React.ReactNode }) {
   return children
 }
 
+/** Renders one of the project's own auth screens, outside any layout. */
+function AuthScreen({ Screen }: { Screen: React.ComponentType }) {
+  const { resolvedTheme } = useTheme()
+
+  return (
+    <>
+      <React.Suspense fallback={<div className="h-dvh w-full bg-background" />}>
+        <Screen />
+      </React.Suspense>
+
+      {/* The app's own container lives in `LayoutProvider`, not mounted yet. */}
+      <Toaster theme={resolvedTheme} />
+    </>
+  )
+}
+
 function ProtectedWithSession({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation()
   const [ready, setReady] = React.useState(false)
@@ -142,17 +162,21 @@ function ProtectedWithSession({ children }: { children: React.ReactNode }) {
   const [error, setError] = React.useState<Error | null>(null)
 
   const navigate = useNavigate()
+  const logout = useLogout()
+  const [searchParams] = useSearchParams()
+
+  const screen = searchParams.get("auth")
+  const NamedScreen = getAuthScreen(screen)
+  const SignInScreen = getAuthScreen(DEFAULT_AUTH_SCREEN)
+
+  //! A password-reset or email-verification link has to work whether or not
+  //! this browser holds a session. Only signing in and up are pointless with one.
+  const isStandalone =
+    !!NamedScreen && screen !== DEFAULT_AUTH_SCREEN && screen !== "sign-up"
 
   const sessionIsLoggedIn = React.useCallback(async () => {
     try {
-      const res = await fetch(
-        new URL(
-          "/auth/api/get-session",
-          import.meta.env.VITE_API_BASE_URL || window.location.origin
-        )
-      )
-
-      return (await res.json()) !== null
+      return (await authRequest("get-session")) !== null
     } catch {
       // Ignore errors
     }
@@ -161,6 +185,8 @@ function ProtectedWithSession({ children }: { children: React.ReactNode }) {
   }, [])
 
   React.useEffect(() => {
+    if (isStandalone) return
+
     void (async () => {
       if (await sessionIsLoggedIn()) {
         void ThunderSDK.plugins.essentials
@@ -181,9 +207,15 @@ function ProtectedWithSession({ children }: { children: React.ReactNode }) {
         setLoggedIn(false)
       }
     })()
-  }, [navigate, sessionIsLoggedIn])
+  }, [navigate, sessionIsLoggedIn, isStandalone])
+
+  if (isStandalone) return <AuthScreen Screen={NamedScreen} />
 
   if (!loggedIn) {
+    const Screen = NamedScreen ?? SignInScreen
+
+    if (Screen) return <AuthScreen Screen={Screen} />
+
     return (
       <LoadingScreen
         title={t("Sign in to continue")}
@@ -221,9 +253,16 @@ function ProtectedWithSession({ children }: { children: React.ReactNode }) {
           t("An unexpected error has been encountered! Please contact support.")
         }
       >
-        <Button variant="outline" onClick={gotoAccount}>
-          {t("Go to Account")}
-        </Button>
+        {/* With its own auth UI the project may not serve the hosted one. */}
+        {SignInScreen ? (
+          <Button variant="outline" onClick={() => void logout()}>
+            {t("Logout")}
+          </Button>
+        ) : (
+          <Button variant="outline" onClick={gotoAccount}>
+            {t("Go to Account")}
+          </Button>
+        )}
         <Button onClick={handleRefresh}>{t("Retry")}</Button>
       </LoadingScreen>
     )
@@ -266,19 +305,7 @@ export function useLogout() {
       auth?.userManager.revokeTokens(["refresh_token", "access_token"])
     } else {
       try {
-        await fetch(
-          new URL(
-            "/auth/api/sign-out",
-            import.meta.env.VITE_API_BASE_URL || window.location.origin
-          ),
-          {
-            method: "POST",
-            body: "{}",
-            headers: {
-              "Content-Type": "application/json",
-            },
-          }
-        )
+        await authRequest("sign-out", { body: {} })
       } catch {
         // Ignore errors
       }

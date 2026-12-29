@@ -93,6 +93,7 @@ Everything in `src/overrides/` is a registry that core reads at startup:
 | `crud/list-actions.tsx` | adds a button beside Create on a list page |
 | `crud/list-toolbar.tsx` | a list page's whole header row |
 | `crud/views.tsx` | a detail page |
+| `auth.tsx` | the hosted login, signup, account and members pages, with your own |
 | `icons.tsx` | the nav icon, per module or group |
 | `layouts.ts` | registers your own layouts, loaded on demand |
 | `routes.tsx` | add routes, or hide/reorder/replace generated and built-in ones |

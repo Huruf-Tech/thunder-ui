@@ -64,6 +64,26 @@ export type TIconsOverride = Record<string, TablerIcon>;
  */
 export type TLayoutsOverride = TLayoutRegistry;
 
+/** Your own auth UI. See `src/overrides/auth.tsx`. */
+export type TAuthOverride = {
+  /**
+   * Pages for signed-out visitors, keyed by name. `sign-in` is the one shown by
+   * default; without it the app keeps redirecting to the hosted `/auth`. Used
+   * with cookie sessions only, never with OIDC. No props.
+   */
+  screens?: { "sign-in": React.ComponentType } & Record<
+    string,
+    React.ComponentType
+  >;
+  /** Served at `/:tenant/account`, replacing the hosted account page. No props. */
+  Account?: React.ComponentType;
+  /**
+   * Served at `/:tenant/members`, and opened by "Members" in the tenant picker
+   * instead of the hosted page. No props.
+   */
+  Members?: React.ComponentType;
+};
+
 export type TRoutesOverride = Record<
   string,
   TRouteObject & { merge?: boolean }

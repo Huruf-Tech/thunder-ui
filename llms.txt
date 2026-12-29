@@ -46,6 +46,7 @@ public/app/                # ← the generated Thunder UI app
 │   ├── core/              # FRAMEWORK INTERNALS (DO NOT MODIFY)
 │   │   ├── router.tsx     # builds every route from SDK metadata
 │   │   ├── protected.tsx  # auth gate (OIDC or cookie session)
+│   │   ├── auth/          # helpers for a custom auth UI
 │   │   ├── types.ts       # the override contracts
 │   │   ├── crud/          # ListPage, FormPage, ViewPage, filters, field renderers
 │   │   ├── layouts/       # navbar | sidebar | mobile | native + registry.ts
@@ -58,6 +59,7 @@ public/app/                # ← the generated Thunder UI app
 │   │
 │   ├── overrides/         # Extension points — replace generated screens
 │   │   ├── crud/{lists,cards,forms,views,list-actions,list-toolbar}.tsx
+│   │   ├── auth.tsx       # your own login, signup and account UI
 │   │   ├── icons.tsx
 │   │   ├── layouts.ts
 │   │   └── routes.tsx
@@ -1658,13 +1660,311 @@ Two strategies, chosen by whether `VITE_OAUTH_CLIENT_ID` is set:
 | Mode | Behaviour |
 | --- | --- |
 | **OIDC** | `oidc-client-ts`. Redirect flow on web; in-app browser with a custom-scheme callback (`<appId>://auth/callback`) on native, tokens in Capacitor Preferences. |
-| **Cookie session** | The default when no client id is set. Checks `/auth/api/get-session`; sign-in and sign-out go to `/auth`. |
+| **Cookie session** | The default when no client id is set. Checks `/auth/api/get-session`; sign-in goes to the hosted `/auth`, or to [your own screens](#custom-auth-ui). |
 
 After authentication, `ThunderSDK.plugins.essentials.registerPermissions()` runs before the app
 renders — that is what makes `ThunderSDK.isPermitted()` reliable for route visibility.
 
 The `:tenant` URL segment is pushed into the SDK. A 403 while loading permissions redirects to
 the tenant picker.
+
+### Custom auth UI
+
+With cookie sessions, a signed-out visitor is sent to the hosted `/auth` app by default. Register
+your own components in `src/overrides/auth.tsx` to keep login, signup and account management
+inside Thunder UI instead:
+
+```tsx
+// src/overrides/auth.tsx
+import React from "react"
+import type { TAuthOverride } from "@/core/types"
+
+export const auth: TAuthOverride = {
+  screens: {
+    "sign-in": React.lazy(() => import("@/pages/auth/SignIn")),
+    "sign-up": React.lazy(() => import("@/pages/auth/SignUp")),
+    "reset-password": React.lazy(() => import("@/pages/auth/ResetPassword")),
+  },
+  Account: React.lazy(() => import("@/pages/auth/Account")),
+  Members: React.lazy(() => import("@/pages/auth/Members")),
+}
+```
+
+Every key is optional and independent. All components take **no props**.
+
+| Key | Effect |
+| --- | --- |
+| `screens` | Replaces the signed-out page. `sign-in` is required and is the default; add others under any name. Ignored in OIDC mode. |
+| `Account` | Served at `/:tenant/account`, inside the layout. The "Account" menu item opens it instead of the hosted page. |
+| `Members` | Served at `/:tenant/members`, inside the layout. "Members" in the tenant picker opens it instead of the hosted page. |
+
+A screen is selected by `?auth=<name>` on whatever URL the visitor asked for, so there are no
+routes to add and signing in lands them on that page. Screens other than `sign-in` and `sign-up`
+also render when a session already exists, so a reset link from an email always works. To let a
+signed-in user add a second account, register the sign-in form again under another name, such as
+`add-account`.
+
+Helpers, all from `@/core/auth`:
+
+| Helper | Use |
+| --- | --- |
+| `authRequest(endpoint, { body, query, headers, signal })` | Calls `/auth/api/<endpoint>` with the session cookie. POST with a `body`, otherwise GET. Throws `AuthError` (`message`, `status`, `code`) and never toasts. |
+| `completeSignIn()` | Call once a session exists. Clears the SDK cache and reloads onto the requested page. |
+| `useAuthScreen()` | `{ screen, params, open }`. `open("sign-up")` switches screen; `params` holds e.g. `token`. |
+| `getReturnUrl()` | The page being headed for, without auth parameters. Use as `callbackURL` for magic links, social login and email verification. |
+| `useAuthCapabilities()` | `{ can, isPlaceholderEmail, isLoading }`. `can("signup")`, `can("magicLink")` and so on, as enabled on the backend. |
+| `authScreenUrl(name)` | Absolute URL to a screen, for `redirectTo` / `callbackURL`. |
+
+Log out with `useLogout()` from `@/core/protected`.
+
+```tsx
+// src/pages/auth/SignIn.tsx
+import React from "react"
+import { useForm } from "react-hook-form"
+import { useTranslation } from "react-i18next"
+
+import {
+  authRequest,
+  completeSignIn,
+  useAuthCapabilities,
+  useAuthScreen,
+} from "@/core/auth"
+import { Button } from "@/components/ui/button"
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+
+export default function SignIn() {
+  const { t } = useTranslation()
+  const { open } = useAuthScreen()
+  const { can } = useAuthCapabilities()
+  const [error, setError] = React.useState<string>()
+  const { register, handleSubmit, formState } = useForm({
+    defaultValues: { email: "", password: "" },
+  })
+
+  const onSubmit = handleSubmit(async (body) => {
+    setError(undefined)
+
+    try {
+      const res = await authRequest<{ twoFactorRedirect?: boolean }>(
+        "sign-in/email",
+        { body }
+      )
+
+      // No session yet: this account has two-factor authentication turned on.
+      if (res.twoFactorRedirect) return open("two-factor")
+
+      await completeSignIn()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center p-4">
+      <form onSubmit={onSubmit}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="email">{t("Email")}</FieldLabel>
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              {...register("email", { required: true })}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="password">{t("Password")}</FieldLabel>
+            <Input
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              {...register("password", { required: true })}
+            />
+            <FieldError>{error}</FieldError>
+          </Field>
+          <Button type="submit" disabled={formState.isSubmitting}>
+            {t("Sign In")}
+          </Button>
+          {can("signup") && (
+            <Button
+              type="button"
+              variant="link"
+              onClick={() => open("sign-up")}
+            >
+              {t("Create an account")}
+            </Button>
+          )}
+        </FieldGroup>
+      </form>
+    </main>
+  )
+}
+```
+
+```tsx
+// src/pages/auth/Account.tsx
+import React from "react"
+import { useForm } from "react-hook-form"
+import { useTranslation } from "react-i18next"
+import { ThunderSDK } from "thunder-sdk"
+
+import { authRequest } from "@/core/auth"
+import { use } from "@/core/hooks/use"
+import { toast } from "@/core/lib/toast"
+import { Button } from "@/components/ui/button"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+
+export default function Account() {
+  const { t } = useTranslation()
+  const request = React.useCallback(
+    async ({ signal }: { signal?: AbortSignal }) =>
+      await ThunderSDK.me.get({ signal }),
+    []
+  )
+  const { data: me } = use(request)
+  const { register, handleSubmit, formState } = useForm({
+    values: { name: me?.name ?? "" },
+  })
+
+  const onSubmit = handleSubmit(async (body) => {
+    try {
+      await authRequest("update-user", { body })
+      toast.success(t("Profile updated"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  return (
+    <form onSubmit={onSubmit} className="max-w-md">
+      <FieldGroup>
+        <Field>
+          <FieldLabel htmlFor="name">{t("Name")}</FieldLabel>
+          <Input id="name" {...register("name", { required: true })} />
+        </Field>
+        <Button type="submit" disabled={!me || formState.isSubmitting}>
+          {t("Save")}
+        </Button>
+      </FieldGroup>
+    </form>
+  )
+}
+```
+
+#### What the hosted app does, and the calls behind it
+
+The hosted app in thunder-core (`public/auth/src`) is the reference implementation. Everything it
+offers can be rebuilt with the calls below. Show each part only when `can("<capability>")` says so.
+Endpoints are for `authRequest`; `ThunderSDK.*` methods go through the SDK.
+
+**Signing in and recovery**
+
+| Feature | Capability | Calls |
+| --- | --- | --- |
+| Email + password | `email` | `sign-in/email` `{ email, password, rememberMe }` |
+| Signup | `signup` | `sign-up/email` `{ name, email, password, callbackURL }` |
+| Reset password | `email` | `request-password-reset` `{ email, redirectTo: authScreenUrl("reset-password") }`, then `reset-password` `{ newPassword, token: params.get("token") }`. An expired link arrives with `error` instead of `token`. |
+| Magic link | `magicLink` | `sign-in/magic-link` `{ email, callbackURL: getReturnUrl(), errorCallbackURL: authScreenUrl("sign-in") }` |
+| Social login | `github`, `google`, `facebook` | `sign-in/social` `{ provider, callbackURL, errorCallbackURL }`, then `window.location.href = res.url` |
+| Phone code | `phone` | `phone-number/send-otp` `{ phoneNumber }`, then `phone-number/verify` `{ phoneNumber, code }`. Signs up unknown numbers when `signup` is on. |
+| Reset by phone | `phone` | `phone-number/request-password-reset` `{ phoneNumber }`, then `phone-number/reset-password` `{ phoneNumber, otp, newPassword }` |
+| 2FA challenge | `2fa` | After `twoFactorRedirect`: `two-factor/verify-totp` `{ code, trustDevice }` or `two-factor/verify-backup-code` `{ code }` |
+| Passkey | `passkey` | Use the Better Auth client, below |
+
+**Account**
+
+| Feature | Capability | Calls |
+| --- | --- | --- |
+| Profile | | `update-user` `{ name, image, gender, dob }`; upload photos with `handleUpload` |
+| Verify email | | `send-verification-email` `{ email, callbackURL }`. Skip when `isPlaceholderEmail(email)`. |
+| Phone number | | `ThunderSDK.me.setPhoneNumber`, then `ThunderSDK.me.verifyPhoneNumber` |
+| Password | `email` | `change-password` `{ currentPassword, newPassword, revokeOtherSessions }`. Accounts without a `credential` entry in `list-accounts` have no password yet: send them a reset link. |
+| Turn on 2FA | `2fa` | `two-factor/enable` `{ password, issuer }` returns `totpURI` (render it with `qrcode.react`) and `backupCodes`; confirm with `two-factor/verify-totp` |
+| Manage 2FA | `2fa` | `two-factor/disable`, `two-factor/generate-backup-codes`, both `{ password }` |
+| Connected accounts | | `list-accounts`, `link-social` `{ provider, callbackURL }`, `unlink-account` `{ providerId, accountId }` |
+| Devices | | `list-sessions`, `revoke-session` `{ token }`, `revoke-other-sessions` |
+| Switch account | `multiSession` | `multi-session/list-device-sessions`, `multi-session/set-active` `{ sessionToken }` followed by `completeSignIn()`, `multi-session/revoke` `{ sessionToken }` |
+| API keys, OAuth apps | `apiKeys`, `oauthClients` | `ThunderSDK.apiKeys`, `ThunderSDK.oauthClients`. Both are also generated CRUD modules. |
+
+Endpoints that take no input but change something still need a POST: pass `body: {}`, as in
+`authRequest("revoke-other-sessions", { body: {} })`.
+
+**Tenant members and invites**
+
+Use `ThunderSDK.tenantMembers` and `ThunderSDK.tenantInvites`. The invite link is yours to choose;
+the server fills in the id:
+
+```ts
+import { resolveUrl } from "@/core/lib/utils"
+
+await ThunderSDK.tenantInvites.create({
+  body: { email, role, url: resolveUrl("invite/{{_id}}").toString() },
+})
+```
+
+Serve that link with a route of your own in `src/App.tsx`. Wrapped in `Protected`, a signed-out
+invitee gets your sign-in screen first and then returns to the invite:
+
+```tsx
+{
+  path: "/invite/:id",
+  Component: () => (
+    <Protected>
+      {/* calls ThunderSDK.tenantMembers.create({ body: { invite: id } }) once */}
+      <AcceptInvite />
+    </Protected>
+  ),
+},
+```
+
+**Actions that ask for a second factor.** Registering a passkey and creating an API key can be
+refused with the code `two_factor_code_required`. Ask for the authenticator code and repeat the
+request with an `X-2FA-CODE` header: `headers` in `authRequest`, `axiosConfig: { headers }` in the
+SDK. `two_factor_not_enabled` means the user has to turn on 2FA first.
+
+#### Using the Better Auth client
+
+`authRequest` adds no dependency and covers everything except passkeys, which need browser
+WebAuthn handling. For those, or for typed methods, install the client the hosted app uses:
+
+```bash
+npm install better-auth @better-auth/passkey
+```
+
+```ts
+// src/lib/auth-client.ts
+import { passkeyClient } from "@better-auth/passkey/client"
+import { twoFactorClient } from "better-auth/client/plugins"
+import { createAuthClient } from "better-auth/react"
+
+export const authClient = createAuthClient({
+  baseURL: import.meta.env.VITE_API_BASE_URL || window.location.origin,
+  basePath: "/auth/api",
+  plugins: [passkeyClient(), twoFactorClient()],
+})
+```
+
+It shares the same session cookie, so mix the two freely. Still call `completeSignIn()` after
+signing in with it.
+
+Things to know:
+
+- **Login-only apps are fully supported.** Register just `sign-in` when users are created by an
+  admin; nothing in core needs a signup screen or the `signup` capability.
+- **What the backend allows** is set by its `BETTER_AUTH_CAPABILITIES`. Gate optional links on
+  `useAuthCapabilities()`, so switching signup off on the backend hides it with no UI change.
+- **A successful response is not always a session.** `sign-in/email` answers
+  `{ twoFactorRedirect: true }` for accounts with 2FA, and signup creates no session when the
+  backend is configured to require email verification. Call `completeSignIn()` only once there is one.
+- **UI on another origin than the API** (usually `npm run dev`): add the UI's origin to the
+  backend's `BETTER_AUTH_TRUSTED_ORIGIN`. The two must also be same-site, because the session cookie
+  is `Strict` in production and `Lax` otherwise; `BETTER_AUTH_SAME_SITE` overrides that.
+- **Native builds** should stay on OIDC. The app is not same-site with the API, so session cookies
+  are unreliable there.
+- **Keep the hosted app deployed if other apps sign in through this backend.** It is also the OAuth2
+  login and consent screen, which these overrides do not replace.
 
 ---
 
@@ -1766,7 +2066,7 @@ If asked to write documentation for Thunder UI, these pages cover it:
 | Layouts and theming | [Layouts and Theming](#layouts-and-theming) |
 | Internationalisation | [Internationalisation](#internationalisation) |
 | Integrations | [Integrations](#integrations) — Triggers and ImageKit |
-| Authentication | [Authentication and Multi-tenancy](#authentication-and-multi-tenancy) |
+| Authentication | [Authentication and Multi-tenancy](#authentication-and-multi-tenancy), [Custom auth UI](#custom-auth-ui) |
 | Mobile build | [Mobile (Capacitor)](#mobile-capacitor) |
 | Configuration | [Environment Variables](#environment-variables) |
 

@@ -1,8 +1,11 @@
+import React from "react"
 import { Navigate, Outlet } from "react-router"
 import { ThunderSDK } from "thunder-sdk"
 import {
   IconLayoutGrid,
   IconNotification,
+  IconUserCircle,
+  IconUsers,
   IconWallet,
   type TablerIcon,
 } from "@tabler/icons-react"
@@ -20,6 +23,7 @@ import { allowDisplayRoute, groupPath, sortRoutes } from "./lib/utils"
 import { features } from "./lib/features"
 import { routes as overrideRoutes } from "@/overrides/routes"
 import Notifications from "./pages/notifications"
+import { authOverride } from "./auth/registry"
 
 export type TRouteObject = {
   name?: string
@@ -207,3 +211,39 @@ coreRoutes.unshift(
     ...overrideRoutes.notifications,
   }
 )
+
+const { Account, Members } = authOverride
+
+//! Added only when a project registers a page, so a backend group that happens
+//! to be called "Account" keeps its URL everywhere else.
+if (Account) {
+  coreRoutes.unshift({
+    name: "Account",
+    path: "account",
+    icon: IconUserCircle,
+    // Reached from the account menu, like notifications from the bell.
+    display: false,
+    //! A lazy page without a boundary here would suspend `LayoutProvider`'s,
+    //! blanking the whole shell while it loads.
+    Component: () => (
+      <React.Suspense fallback={null}>
+        <Account />
+      </React.Suspense>
+    ),
+  })
+}
+
+if (Members) {
+  coreRoutes.unshift({
+    name: "Members",
+    path: "members",
+    icon: IconUsers,
+    // Reached from the tenant picker.
+    display: false,
+    Component: () => (
+      <React.Suspense fallback={null}>
+        <Members />
+      </React.Suspense>
+    ),
+  })
+}
